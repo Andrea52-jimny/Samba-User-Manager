@@ -22,12 +22,9 @@ browser, without touching `smbpasswd` or `setfacl` by hand.
 
 </div>
 
-<!--
-  Maintainer note: add screenshots here once you have them.
-  Suggested: dashboard with the user list, and the per-folder permission tree.
-  Put the files in docs/screenshots/ and reference them like:
-  ![Dashboard](docs/screenshots/dashboard.png)
--->
+![User list](docs/screenshots/users.png)
+
+![Who can access each folder](docs/screenshots/folders.png)
 
 ---
 
@@ -41,9 +38,9 @@ delete, nobody else sees either", you are hand-editing `smb.conf` and running
 
 SMB User Manager is a small FastAPI application that does that for you. It
 manages **real Linux users** and **real POSIX ACLs** on disk — there is no
-parallel permission database that can drift out of sync. The folder tree you
-see in the browser is read live from the filesystem with `os.scandir`, and the
-checkboxes reflect what `getfacl` says right now.
+proprietary permission layer in between. The folder tree you see in the
+browser is read live from the filesystem with `os.scandir`, and the app compares
+what you assigned with what `getfacl` says is really on disk.
 
 It is built for a homelab on a trusted LAN. Read [Security](SECURITY.md)
 before deciding where to put it.
@@ -52,10 +49,16 @@ before deciding where to put it.
 
 - **Users** — create, delete, suspend and resume Samba users; reset passwords;
   clone an existing user's permission set onto a new one.
+- **Who can get in where** — a users × folders overview and a per-folder
+  detail, computed from the ACLs on disk with `getfacl`. It flags entries
+  changed outside the app, orphan UIDs, unmappable UIDs (the LXC idmap trap)
+  and parent folders a user cannot traverse.
+- **Live connections** — see who is connected over SMB right now, and
+  disconnect them.
 - **Expiry dates** — give an account a date and time after which it is
   suspended automatically by a background worker.
 - **Per-folder permissions** — a lazy-loaded tree of your whole share, with
-  read / write / delete checkboxes on every folder.
+  the current access level shown on every folder.
 - **Explicit overrides** — apply a permission to one folder only, or
   recursively; a child folder can override what it inherits from its parent.
 - **Real inheritance** — every grant sets both the recursive effective ACL on
@@ -65,7 +68,7 @@ before deciding where to put it.
   the one option that silently makes all of this pointless, and offers to fix
   it safely (backup, rewrite, `testparm` validation, rollback on failure).
 - **Audit log** — every administrative action is recorded with actor and
-  timestamp.
+  timestamp, searchable and exportable as CSV.
 - **One container** — Samba and the web UI ship as a single image. No external
   database, no message broker, no reverse proxy required.
 
@@ -82,9 +85,9 @@ Browser ──HTTP──▶ FastAPI app ──subprocess──▶ useradd / smbp
 ```
 
 The SQLite database holds administrator accounts, sessions, expiry dates and
-the audit log. **It is not the source of truth for permissions** — the
-filesystem is. If you change an ACL with `setfacl` over SSH, the web UI shows
-your change on the next page load.
+the audit log, plus the permissions you assigned. **What actually grants access
+is the filesystem.** If you change an ACL with `setfacl` over SSH, the Folders
+and System pages show the difference.
 
 System commands are always executed with an argument list through
 `subprocess`, never `shell=True`, so a username typed into the web form cannot
@@ -212,14 +215,14 @@ The full reference, including the ones you will rarely touch, is in
 
 ## How permissions work
 
-Three checkboxes per folder, mapped onto POSIX ACL bits:
+Four access levels per folder, mapped onto POSIX ACL bits:
 
-| Checkbox | ACL bit on the directory |
+| Level | ACL on the directory |
 |---|---|
-| Read | `r` |
-| Write | `w` |
-| Delete | `w` |
-| *(traversal)* | `x`, added automatically when any permission is granted |
+| No access | no entry for the user, recorded as an explicit block |
+| Read only | `r-x` |
+| Read and modify (create, change, delete) | `rwx` |
+| Upload only (adds files without listing them) | `-wx` |
 
 Granting a permission runs both of these:
 
@@ -234,11 +237,10 @@ which is how explicit overrides work. **Apply (here only)** writes the ACL on
 one folder; **Apply (recursive)** cascades it down the tree.
 
 > [!NOTE]
-> **Why Write and Delete share the same bit.** On POSIX filesystems, deleting
+> **Why modifying includes deleting.** On POSIX filesystems, deleting
 > a file depends on having write permission on the *containing directory*, not
-> on a per-file delete bit the way Windows NTFS ACLs work. The two checkboxes
-> remain separate in the UI and in the database — useful for auditing and for
-> future refinements — but at the filesystem level they both resolve to `w`.
+> on a per-file delete bit the way Windows NTFS ACLs work. Both
+> resolve to `w`, so the UI offers them as a single level.
 > If you want a user to be able to modify files without deleting them, POSIX
 > ACLs alone cannot express that; you would need the Samba VFS layer.
 
@@ -341,7 +343,13 @@ requires a session cookie.
 | `POST` | `/api/permissions/{u}/reset-inherit`, `/revoke-all` | Reset to inherited, revoke everything |
 | `GET` | `/api/system/smbconf-status` | `force user` detection |
 | `POST` | `/api/system/patch-smbconf` | Apply the `smb.conf` fix |
-| `GET` | `/api/audit` | Recent administrative actions |
+| `GET` | `/api/audit`, `/api/audit.csv` | Administrative actions (`q` filters) |
+| `POST` | `/api/users/{u}/notes` | Set a note on a user |
+| `GET` | `/api/folders/matrix`, `/api/folders/access` | Real access, read from the ACLs on disk |
+| `GET` | `/api/system/acl-check` | Assigned permissions that differ from the disk |
+| `GET` | `/api/system/default-password` | Whether the bootstrap password is still in use |
+| `GET` | `/api/sessions` | Active SMB connections |
+| `POST` | `/api/sessions/{u}/disconnect` | Close a user's SMB connections |
 
 Interactive docs are available at `/docs` while the app is running.
 

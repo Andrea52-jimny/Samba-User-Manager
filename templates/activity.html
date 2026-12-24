@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Registro{% endblock %}
+{% block main %}
+<header class="verdict"><h1>Registro</h1><p class="lead">Ogni modifica fatta dall'app, con data e autore.</p></header>
+<div class="toolbar">
+  <input type="search" id="search" placeholder="Cerca un utente o una cartella" aria-label="Cerca nel registro">
+  <a class="btn push" id="export" href="/api/audit.csv" download>Scarica CSV</a>
+</div>
+<section class="panel" aria-label="Attività"><div id="log"><p class="empty">Caricamento…</p></div></section>
+{% endblock %}
+{% block scripts %}<script src="/static/js/activity.js?v=2"></script>{% endblock %}

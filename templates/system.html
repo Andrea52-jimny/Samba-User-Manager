@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Sistema{% endblock %}
+{% block main %}
+<header class="verdict"><h1>Sistema</h1></header>
+<div class="stack">
+  <section class="panel" aria-labelledby="h-acl">
+    <div class="p-head"><h2 id="h-acl">Permessi sul disco</h2><button type="button" class="btn btn-sm" id="check-btn">Controlla di nuovo</button></div>
+    <div id="acl-check" aria-live="polite"><p class="empty">Confronto con il disco…</p></div>
+  </section>
+  <section class="panel" aria-labelledby="h-smb">
+    <h2 id="h-smb">Configurazione di Samba</h2>
+    <div id="smbconf-status"><p class="empty">Lettura…</p></div>
+    <button type="button" class="btn btn-primary" id="patch-smbconf-btn" hidden>Correggi la configurazione</button>
+  </section>
+  <section class="panel narrow" aria-labelledby="h-pwd">
+    <h2 id="h-pwd">Password di {{ admin }}</h2>
+    <div id="pwd-warning"></div>
+    <form id="pwd-form">
+      <input type="text" autocomplete="username" value="{{ admin }}" hidden>
+      <label class="field"><span>Password attuale</span><input id="current-pwd" type="password" autocomplete="current-password" required></label>
+      <label class="field"><span>Nuova password</span><input id="new-pwd" type="password" autocomplete="new-password" minlength="8" required><small>Almeno 8 caratteri.</small></label>
+      <button class="btn btn-primary">Cambia password</button>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/system.js?v=2"></script>{% endblock %}

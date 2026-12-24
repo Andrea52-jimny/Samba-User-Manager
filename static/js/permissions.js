@@ -1,328 +1,159 @@
-/* Albero cartelle ricorsivo con caricamento pigro (lazy) + matrice permessi.
-   Ogni nodo viene letto dal filesystem reale al momento dell'espansione:
-   nessuna struttura e' precaricata o salvata staticamente.
+/* Permessi di un utente: albero con il livello di ogni cartella a sinistra,
+   scelta del permesso a destra. Con le caselle si agisce su piu' cartelle. */
 
-   Selezione multipla: ogni riga ha una checkbox indipendente dal click sulla
-   riga stessa (che serve solo per la ANTEPRIMA/focus del pannello a destra).
-   Le azioni "Applica"/"Ripristina ereditarieta'" operano su TUTTE le
-   cartelle spuntate, se ce n'e' almeno una; altrimenti operano solo sulla
-   cartella attualmente in anteprima (comportamento invariato per il caso
-   d'uso singolo). */
+const api = `/api/permissions/${encodeURIComponent(TARGET_USERNAME)}`;
+const checked = new Set();
+let selectedPath = null;
 
-let selectedPath = null;           // cartella in "anteprima" nel pannello di destra
-const multiSelected = new Set();   // percorsi spuntati per l'azione in blocco
-const nodeCheckboxes = new Map();  // path -> elemento <input type=checkbox> (solo nodi gia' renderizzati)
-
-function updateMultiSelectUI() {
-  const countEl = document.getElementById("multi-select-count");
-  const clearBtn = document.getElementById("clear-selection-btn");
-  if (multiSelected.size > 0) {
-    countEl.textContent = `${multiSelected.size} cartella/e selezionata/e`;
-    countEl.classList.remove("hidden");
-    clearBtn.disabled = false;
-  } else {
-    countEl.classList.add("hidden");
-    clearBtn.disabled = true;
-  }
-  const recBtn = document.getElementById("apply-recursive-btn");
-  const singleBtn = document.getElementById("apply-single-btn");
-  const resetBtn = document.getElementById("reset-inherit-btn");
-  if (multiSelected.size > 0) {
-    recBtn.textContent = `Applica (ricorsivo) a ${multiSelected.size}`;
-    singleBtn.textContent = `Applica (solo qui) a ${multiSelected.size}`;
-    resetBtn.textContent = `↩ Ripristina ereditarieta' su ${multiSelected.size}`;
-  } else {
-    recBtn.textContent = "Applica (ricorsivo)";
-    singleBtn.textContent = "Applica (solo qui)";
-    resetBtn.textContent = "↩ Ripristina ereditarieta' (rimuovi assegnazione qui)";
-  }
-}
-
-function toggleMultiSelect(path, checked) {
-  if (checked) multiSelected.add(path);
-  else multiSelected.delete(path);
-  updateMultiSelectUI();
-}
-
-function clearMultiSelect() {
-  multiSelected.clear();
-  nodeCheckboxes.forEach(cb => { cb.checked = false; });
-  updateMultiSelectUI();
-}
-
-function makeNode(name, path, hasChildren) {
-  const wrapper = document.createElement("div");
-  wrapper.className = "tree-node";
-  wrapper.dataset.path = path;
-
-  const row = document.createElement("div");
-  row.className = "tree-row";
-  row.dataset.path = path;
-
-  const checkbox = document.createElement("input");
-  checkbox.type = "checkbox";
-  checkbox.className = "w-3.5 h-3.5 rounded border-slate-600 shrink-0";
-  checkbox.checked = multiSelected.has(path);
-  checkbox.addEventListener("click", (e) => e.stopPropagation());
-  checkbox.addEventListener("change", () => toggleMultiSelect(path, checkbox.checked));
-  nodeCheckboxes.set(path, checkbox);
-
-  const caret = document.createElement("span");
-  caret.className = "tree-caret";
-  caret.textContent = hasChildren ? "▶" : "";
-
-  const icon = document.createElement("span");
-  icon.textContent = "📁";
-
-  const label = document.createElement("span");
-  label.className = "truncate";
-  label.textContent = name;
-
-  row.appendChild(checkbox);
-  row.appendChild(caret);
-  row.appendChild(icon);
-  row.appendChild(label);
-  wrapper.appendChild(row);
-
-  let childrenContainer = null;
-  let loaded = false;
-
-  async function toggleExpand() {
-    if (!hasChildren) return;
-    if (childrenContainer) {
-      const isHidden = childrenContainer.classList.toggle("hidden");
-      caret.classList.toggle("expanded", !isHidden);
-      return;
-    }
-    caret.textContent = "⏳";
-    try {
-      const data = await apiGet(`/api/tree?path=${encodeURIComponent(path)}`);
-      caret.textContent = "▶";
-      childrenContainer = document.createElement("div");
-      childrenContainer.className = "tree-children";
-      data.children.forEach(child => {
-        childrenContainer.appendChild(makeNode(child.name, child.path, child.has_children));
-      });
-      if (data.children.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "text-xs text-slate-600 px-2 py-1";
-        empty.textContent = "(nessuna sottocartella)";
-        childrenContainer.appendChild(empty);
-      }
-      wrapper.appendChild(childrenContainer);
-      caret.classList.add("expanded");
-      loaded = true;
-    } catch (err) {
-      caret.textContent = "▶";
-      toast(err.message, "error");
-    }
-  }
-
-  caret.addEventListener("click", (e) => { e.stopPropagation(); toggleExpand(); });
-
-  row.addEventListener("click", () => {
-    document.querySelectorAll(".tree-row.selected").forEach(el => el.classList.remove("selected"));
-    row.classList.add("selected");
-    selectPath(path);
-  });
-
-  return wrapper;
-}
-
-async function loadRoot() {
-  const container = document.getElementById("tree-root");
-  container.innerHTML = `<p class="text-slate-500 text-xs px-2 py-3">Caricamento cartelle radice...</p>`;
-  nodeCheckboxes.clear();
-  try {
-    const data = await apiGet("/api/tree?path=");
-    container.innerHTML = "";
-    if (data.children.length === 0) {
-      container.innerHTML = `<p class="text-slate-500 text-xs px-2 py-3">Nessuna cartella trovata nello share.</p>`;
-      return;
-    }
-    data.children.forEach(child => {
-      container.appendChild(makeNode(child.name, child.path, child.has_children));
-    });
-  } catch (err) {
-    container.innerHTML = `<p class="text-rose-400 text-xs px-2 py-3">Errore caricamento albero: ${escapeHtml(err.message)}</p>`;
-  }
-}
-
-async function selectPath(path) {
-  selectedPath = path;
-  document.getElementById("selected-path").textContent = "/" + path;
-  document.getElementById("apply-recursive-btn").disabled = false;
-  document.getElementById("apply-single-btn").disabled = false;
-  document.getElementById("reset-inherit-btn").disabled = false;
-  document.getElementById("select-children-btn").disabled = false;
-
-  try {
-    const perm = await apiGet(`/api/permissions/${encodeURIComponent(TARGET_USERNAME)}?path=${encodeURIComponent(path)}`);
-    document.getElementById("perm-read").checked = perm.read;
-    // "Modifica" ed "Eliminazione" sono un unico controllo in UI (vedi nota
-    // in permissions.html): il bit reale di scrittura su una cartella
-    // implica sempre anche la possibilita' di cancellare, quindi si mostra
-    // "attivo" se ALMENO uno dei due era stato salvato (dati storici prima
-    // di questa unificazione potrebbero averli distinti).
-    const writeOrDelete = perm.write || perm.delete;
-    document.getElementById("perm-write").checked = writeOrDelete;
-    document.getElementById("perm-delete").checked = writeOrDelete;
-    syncSelectAllCheckbox();
-
-    const note = document.getElementById("inherited-note");
-    if (perm.inherited_from !== null && perm.inherited_from !== undefined) {
-      note.textContent = `Ereditato da: /${perm.inherited_from || "(root)"}`;
-      note.classList.remove("hidden");
-    } else {
-      note.classList.add("hidden");
-    }
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-function syncSelectAllCheckbox() {
-  const r = document.getElementById("perm-read").checked;
-  const w = document.getElementById("perm-write").checked;
-  document.getElementById("perm-select-all").checked = r && w;
-}
-
-// "Modifica" governa anche "Eliminazione" (nascosto in UI, vedi nota in
-// permissions.html): tenerli sempre sincronizzati quando l'utente clicca
-// direttamente la checkbox "Modifica".
-document.getElementById("perm-write").addEventListener("change", (e) => {
-  document.getElementById("perm-delete").checked = e.target.checked;
+const tree = folderTree($("#tree-root"), {
+  user: TARGET_USERNAME,
+  checkable: true,
+  isChecked: path => checked.has(path),
+  onCheck: (path, on) => { if (on) checked.add(path); else checked.delete(path); refreshPanel(); },
+  onSelect: path => { selectedPath = path; refreshPanel(); },
 });
 
-async function selectAllSubfolders() {
-  if (selectedPath === null) return;
-  const btn = document.getElementById("select-children-btn");
-  btn.disabled = true;
-  try {
-    const data = await apiGet(`/api/tree/descendants?path=${encodeURIComponent(selectedPath)}`);
-    multiSelected.add(selectedPath);
-    data.descendants.forEach(p => multiSelected.add(p));
-    nodeCheckboxes.forEach((cb, path) => { cb.checked = multiSelected.has(path); });
-    updateMultiSelectUI();
-    toast(`Selezionate ${multiSelected.size} cartelle (da "/${selectedPath}" in giu').`, "success");
-  } catch (err) {
-    toast(err.message, "error");
-  } finally {
-    btn.disabled = false;
+function targets() {
+  return checked.size ? [...checked] : selectedPath !== null ? [selectedPath] : [];
+}
+
+function setLevel(level) {
+  document.querySelectorAll('[name="level"]').forEach(r => { r.checked = r.value === level; });
+}
+
+/* Quello che c'e' sul disco puo' non bastare o non coincidere. */
+function showDiskWarning(real) {
+  const el = $("#disk-warning");
+  el.hidden = true;
+  if (!real) return;
+  if (!real.matches) {
+    el.innerHTML = `<b>Sul disco è diverso</b><p>Ora ha: ${LEVELS[levelOf(real.actual)].toLowerCase()}. Applica di nuovo il permesso per riallinearlo.</p>`;
+    el.hidden = false;
+  } else if (real.blocked_at !== null) {
+    const above = esc(showPath(real.blocked_at));
+    el.innerHTML = `<b>Non riesce ad arrivarci</b><p>Non può attraversare ${above}. Dagli Sola lettura su ${above}, senza applicarla alle sottocartelle.</p>`;
+    el.hidden = false;
   }
 }
 
-async function applyPermission(recursive) {
-  const read = document.getElementById("perm-read").checked;
-  const write = document.getElementById("perm-write").checked;
-  const del = document.getElementById("perm-delete").checked;
-  const targets = multiSelected.size > 0 ? Array.from(multiSelected) : (selectedPath !== null ? [selectedPath] : []);
-  if (targets.length === 0) return;
+let request = 0;
+async function refreshPanel() {
+  const list = targets(), id = ++request;
+  $("#perm-form").hidden = !list.length;
+  $("#disk-warning").hidden = true;
+  $("#selection-tools").hidden = !list.length;
+  $("#clear-selection-btn").hidden = !checked.size;
+  $("#select-children-btn").hidden = selectedPath === null;
+  if (!list.length) {
+    $("#target-title").textContent = "Scegli una cartella";
+    $("#target-note").textContent = "Clicca una cartella per vederne il permesso. Con le caselle ne scegli più di una.";
+    return;
+  }
+  if (list.length > 1) {
+    $("#target-title").textContent = `${list.length} cartelle scelte`;
+    $("#target-note").textContent = "Il permesso sostituisce quello attuale in tutte.";
+    $("#inherit-btn").hidden = false;
+    setLevel(null);
+    return;
+  }
+  $("#target-title").textContent = showPath(list[0]);
+  try {
+    const path = encodeURIComponent(list[0]);
+    const [perm, all, disk] = await Promise.all([apiGet(`${api}?path=${path}`), apiGet(`${api}/all`),
+      apiGet(`/api/folders/access?path=${path}`).catch(() => null)]);
+    if (id !== request) return;  // nel frattempo e' stata scelta un'altra cartella
+    const own = all.assignments.find(a => a.path === list[0]);
+    setLevel(levelOf(perm));
+    $("#inherit-btn").hidden = !own;
+    $("#target-note").textContent = own ? (own.recursive ? "Permesso impostato qui e nelle sottocartelle." : "Permesso impostato solo qui.")
+      : perm.inherited_from !== null ? `Ereditato da ${showPath(perm.inherited_from)}.`
+      : "Nessun permesso impostato, né qui né sopra.";
+    showDiskWarning(disk && disk.users.find(u => u.username === TARGET_USERNAME));
+  } catch (err) { toast(err.message, "error"); }
+}
 
-  let okCount = 0;
-  for (const p of targets) {
-    try {
-      await apiPost(`/api/permissions/${encodeURIComponent(TARGET_USERNAME)}`, {
-        path: p, read, write, delete: del, recursive,
-      });
-      okCount++;
-    } catch (err) {
-      toast(`Errore su "/${p}": ${err.message}`, "error");
-    }
+function recursiveHint() {
+  $("#recursive-hint").textContent = $("#recursive").checked
+    ? "Sostituisce i permessi diversi già dati alle sottocartelle."
+    : "Le sottocartelle esistenti non cambiano.";
+}
+
+/* Una richiesta alla volta: setfacl su alberi annidati in parallelo si
+   sovrapporrebbe. Le cartelle superiori vanno prima delle loro sottocartelle. */
+async function runOnTargets(button, busyText, call, doneText) {
+  const list = targets().sort(), label = button.textContent;
+  const buttons = [$("#apply-btn"), $("#inherit-btn")];
+  buttons.forEach(b => { b.disabled = true; });
+  let ok = 0;
+  for (const path of list) {
+    button.textContent = list.length > 1 ? `${busyText} ${ok + 1} di ${list.length}…` : `${busyText}…`;
+    try { await call(path); ok++; }
+    catch (err) { toast(`${showPath(path)}: ${err.message}`, "error"); }
   }
-  if (okCount > 0) {
-    toast(`Permessi aggiornati su ${okCount} cartella/e${recursive ? " (ricorsivo)" : ""}.`, "success");
-  }
-  await loadAssignments();
-  if (selectedPath !== null) await selectPath(selectedPath);
+  buttons.forEach(b => { b.disabled = false; });
+  button.textContent = label;
+  if (ok) toast(list.length > 1 ? `${doneText} su ${plural(ok, "cartella", "cartelle")}.` : `${doneText} su ${showPath(list[0])}.`);
+  await reload();
 }
 
 async function loadAssignments() {
-  const el = document.getElementById("assignments-list");
+  const el = $("#assignments-list");
   try {
-    const { assignments } = await apiGet(`/api/permissions/${encodeURIComponent(TARGET_USERNAME)}/all`);
-    if (assignments.length === 0) {
-      el.innerHTML = `<p class="text-slate-500">Nessuna assegnazione esplicita ancora impostata.</p>`;
-      return;
-    }
+    const { assignments } = await apiGet(`${api}/all`);
+    $("#revoke-all-btn").hidden = !assignments.length;
+    $("#summary").textContent = assignments.length
+      ? `Può entrare solo dove l'icona è piena o mezza piena. ${plural(assignments.length, "permesso impostato", "permessi impostati")}.`
+      : "Non ha ancora permessi. Scegli una cartella per dargliene uno.";
     el.innerHTML = assignments.map(a => {
-      const flags = [
-        a.can_read ? "R" : "-",
-        a.can_write ? "W" : "-",
-        a.can_delete ? "D" : "-",
-      ].join("");
-      const mode = a.recursive ? "ricorsivo" : "solo qui";
-      return `<div class="flex justify-between gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
-        <span class="truncate" title="${escapeHtml(mode)}">/${escapeHtml(a.path) || "(root)"}</span>
-        <span class="flex items-center gap-1.5 shrink-0">
-          <span class="text-[10px] text-slate-500">${mode}</span>
-          <span class="font-mono text-indigo-400">${flags}</span>
-        </span>
-      </div>`;
-    }).join("");
+      const level = levelOf({ read: a.can_read, write: a.can_write, delete: a.can_delete });
+      return `<div class="row">${levelIcon(level)}<div class="grow">${esc(showPath(a.path))}<small>${LEVELS[level]}${a.recursive ? ", anche nelle sottocartelle" : ", solo qui"}</small></div></div>`;
+    }).join("") || `<p class="empty">Nessuno.</p>`;
   } catch (err) {
-    el.innerHTML = `<p class="text-rose-400">${escapeHtml(err.message)}</p>`;
+    el.innerHTML = `<p class="empty">${esc(err.message)}</p>`;
   }
 }
 
-async function resetInherit() {
-  const targets = multiSelected.size > 0 ? Array.from(multiSelected) : (selectedPath !== null ? [selectedPath] : []);
-  if (targets.length === 0) return;
-  const ok = confirm(
-    `Rimuovere l'assegnazione esplicita di "${TARGET_USERNAME}" su ${targets.length} cartella/e?\n` +
-    `Torneranno a dipendere da quanto ereditato da una cartella superiore (o da nessun accesso, se non c'e' nulla sopra).`
-  );
-  if (!ok) return;
-  let okCount = 0;
-  for (const p of targets) {
-    try {
-      await apiPost(`/api/permissions/${encodeURIComponent(TARGET_USERNAME)}/reset-inherit`, {
-        path: p, recursive: true,
-      });
-      okCount++;
-    } catch (err) {
-      toast(`Errore su "/${p}": ${err.message}`, "error");
-    }
-  }
-  if (okCount > 0) {
-    toast(`Assegnazione rimossa su ${okCount} cartella/e.`, "success");
-  }
-  await loadAssignments();
-  if (selectedPath !== null) await selectPath(selectedPath);
+async function reload() {
+  await Promise.all([tree.load(), loadAssignments(), refreshPanel()]);
 }
 
-async function revokeAll() {
-  const ok = confirm(
-    `Revocare TUTTE le assegnazioni esplicite di "${TARGET_USERNAME}" su ogni cartella e sottocartella?\n` +
-    `L'operazione toglie subito l'accesso su tutto lo share e non e' annullabile.`
-  );
-  if (!ok) return;
+$("#perm-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const picked = $('[name="level"]:checked');
+  if (!picked) { toast("Scegli un permesso.", "error"); return; }
+  const read = ["read", "write"].includes(picked.value), write = ["write", "drop"].includes(picked.value);
+  // Su Linux chi scrive in una cartella puo' anche eliminare: e' lo stesso
+  // bit, quindi 'delete' segue sempre 'write'.
+  runOnTargets($("#apply-btn"), "Applico",
+    path => apiPost(api, { path, read, write, delete: write, recursive: $("#recursive").checked }), `${LEVELS[picked.value]} applicato`);
+});
+
+$("#inherit-btn").addEventListener("click", () => {
+  if (!confirm("Togliere il permesso impostato qui e in tutte le sottocartelle? Varrà quello della cartella superiore, se c'è.")) return;
+  runOnTargets($("#inherit-btn"), "Rimuovo", path => apiPost(`${api}/reset-inherit`, { path, recursive: true }), "Permesso rimosso");
+});
+
+$("#select-children-btn").addEventListener("click", async (e) => {
+  e.target.disabled = true;
   try {
-    await apiPost(`/api/permissions/${encodeURIComponent(TARGET_USERNAME)}/revoke-all`);
-    toast(`Tutte le assegnazioni di "${TARGET_USERNAME}" sono state revocate.`, "success");
-    await loadAssignments();
-    if (selectedPath !== null) await selectPath(selectedPath);
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-document.getElementById("apply-recursive-btn").addEventListener("click", () => applyPermission(true));
-document.getElementById("apply-single-btn").addEventListener("click", () => applyPermission(false));
-document.getElementById("refresh-tree-btn").addEventListener("click", loadRoot);
-document.getElementById("revoke-all-btn").addEventListener("click", revokeAll);
-document.getElementById("reset-inherit-btn").addEventListener("click", resetInherit);
-document.getElementById("select-children-btn").addEventListener("click", selectAllSubfolders);
-document.getElementById("clear-selection-btn").addEventListener("click", clearMultiSelect);
-document.getElementById("perm-select-all").addEventListener("change", (e) => {
-  const checked = e.target.checked;
-  document.getElementById("perm-read").checked = checked;
-  document.getElementById("perm-write").checked = checked;
-  document.getElementById("perm-delete").checked = checked;
+    const { descendants } = await apiGet(`/api/tree/descendants?path=${encodeURIComponent(selectedPath)}`);
+    [selectedPath, ...descendants].forEach(p => checked.add(p));
+    tree.syncChecks();
+    refreshPanel();
+  } catch (err) { toast(err.message, "error"); }
+  e.target.disabled = false;
 });
-["perm-read", "perm-write", "perm-delete"].forEach(id => {
-  document.getElementById(id).addEventListener("change", syncSelectAllCheckbox);
+$("#clear-selection-btn").addEventListener("click", () => { checked.clear(); tree.syncChecks(); refreshPanel(); });
+$("#refresh-tree-btn").addEventListener("click", reload);
+$("#recursive").addEventListener("change", recursiveHint);
+$("#revoke-all-btn").addEventListener("click", async () => {
+  if (!confirm(`Togliere a ${TARGET_USERNAME} l'accesso a tutte le cartelle? Non si può annullare.`)) return;
+  try {
+    await apiPost(`${api}/revoke-all`);
+    toast(`Tutti i permessi di ${TARGET_USERNAME} sono stati tolti.`);
+    await reload();
+  } catch (err) { toast(err.message, "error"); }
 });
 
-loadRoot();
-loadAssignments();
+recursiveHint();
+reload();

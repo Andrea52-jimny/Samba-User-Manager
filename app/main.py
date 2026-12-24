@@ -6,6 +6,8 @@ Avvio (dalla cartella radice del progetto, che contiene il pacchetto app/):
 (vedi anche smb-user-manager.service per systemd, oppure Dockerfile/docker-compose.yml
 per l'esecuzione containerizzata)
 """
+import csv
+import io
 import re
 import threading
 import time
@@ -14,18 +16,22 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request, Depends, HTTPException, Body
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import acl_manager
+from . import insights
 from . import samba_manager
 from . import smbconf_manager
 from .auth import (
     authenticate_admin, create_session, destroy_session, get_current_admin,
     change_admin_password, verify_password, hash_password,
 )
-from .config import SESSION_COOKIE_NAME, SESSION_COOKIE_SECURE, EXPIRY_CHECK_INTERVAL_SECONDS, SAMBA_GROUP
+from .config import (
+    SESSION_COOKIE_NAME, SESSION_COOKIE_SECURE, EXPIRY_CHECK_INTERVAL_SECONDS, SAMBA_GROUP,
+    SMB_SHARE_SECTION, DEFAULT_ADMIN_PASSWORD,
+)
 from .database import init_db, db_cursor, log_action
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -131,35 +137,81 @@ def login_page(request: Request):
     return templates.TemplateResponse("login.html", {"request": request})
 
 
-@app.get("/dashboard")
-def dashboard_page(request: Request):
-    admin = get_current_admin(request)
-    if not admin:
-        return RedirectResponse("/login")
-    return templates.TemplateResponse("dashboard.html", {"request": request, "admin": admin})
-
-
-@app.get("/permissions/{username}")
-def permissions_page(request: Request, username: str):
+def _admin_page(request: Request, template: str, page: str, **context):
+    """Pagina riservata: rimanda al login se la sessione non e' valida."""
     admin = get_current_admin(request)
     if not admin:
         return RedirectResponse("/login")
     return templates.TemplateResponse(
-        "permissions.html", {"request": request, "admin": admin, "username": username}
+        template,
+        {"request": request, "admin": admin, "page": page, "share": SMB_SHARE_SECTION, **context},
     )
+
+
+@app.get("/dashboard")
+def dashboard_page(request: Request):
+    return _admin_page(request, "dashboard.html", "users")
+
+
+@app.get("/permissions/{username}")
+def permissions_page(request: Request, username: str):
+    return _admin_page(request, "permissions.html", "users", username=username)
+
+
+@app.get("/folders")
+def folders_page(request: Request):
+    return _admin_page(request, "folders.html", "folders")
+
+
+@app.get("/sessions")
+def sessions_page(request: Request):
+    return _admin_page(request, "sessions.html", "sessions")
+
+
+@app.get("/activity")
+def activity_page(request: Request):
+    return _admin_page(request, "activity.html", "activity")
+
+
+@app.get("/system")
+def system_page(request: Request):
+    return _admin_page(request, "system.html", "system")
 
 
 # --------------------------------------------------------------------------
 # API - Autenticazione
 # --------------------------------------------------------------------------
+# Freno ai tentativi a raffica: dopo LOGIN_MAX_FAILURES errori dallo stesso
+# indirizzo si aspetta che escano dalla finestra. In memoria: un riavvio azzera.
+LOGIN_MAX_FAILURES = 8
+LOGIN_WINDOW_SECONDS = 300
+_login_failures = {}
+_login_lock = threading.Lock()
+
+
+def _recent_failures(client: str) -> list:
+    limit = time.monotonic() - LOGIN_WINDOW_SECONDS
+    for key in [k for k, v in _login_failures.items() if v[-1] <= limit]:
+        del _login_failures[key]
+    return [t for t in _login_failures.get(client, []) if t > limit]
+
+
 @app.post("/api/login")
-def api_login(payload: dict = Body(...)):
+def api_login(request: Request, payload: dict = Body(...)):
+    client = request.client.host if request.client else "?"
+    with _login_lock:
+        if len(_recent_failures(client)) >= LOGIN_MAX_FAILURES:
+            raise HTTPException(429, "Troppi tentativi falliti. Riprova tra qualche minuto.")
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
     if not username or not password:
         raise HTTPException(400, "Credenziali mancanti.")
     if not authenticate_admin(username, password):
+        with _login_lock:
+            _login_failures[client] = _recent_failures(client) + [time.monotonic()]
         raise HTTPException(401, "Username o password errati.")
+    with _login_lock:
+        _login_failures.pop(client, None)
     token = create_session(username)
     resp = JSONResponse({"ok": True})
     set_session_cookie(resp, token)
@@ -201,12 +253,15 @@ def api_list_users(admin: str = Depends(require_admin_api)):
     with db_cursor() as cur:
         cur.execute("SELECT username, created_at, expiry_date, suspended, notes FROM users ORDER BY username")
         rows = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT username, COUNT(*) AS n FROM permissions GROUP BY username")
+        grants = {r["username"]: r["n"] for r in cur.fetchall()}
     # expiry_date ha granularita' data+ora: confronto coerente con
     # _check_expired_accounts (stringhe ISO 8601, ordinabili lessicograficamente).
     now = datetime.now().strftime("%Y-%m-%dT%H:%M")
     for r in rows:
         r["expired"] = bool(r["expiry_date"] and r["expiry_date"] <= now)
         r["uid"] = samba_manager.get_uid(r["username"])
+        r["grants"] = grants.get(r["username"], 0)
     return {"users": rows}
 
 
@@ -309,6 +364,18 @@ def api_set_expiry(username: str, payload: dict = Body(...), admin: str = Depend
     return {"ok": True}
 
 
+@app.post("/api/users/{username}/notes")
+def api_set_notes(username: str, payload: dict = Body(...), admin: str = Depends(require_admin_api)):
+    _assert_user_exists(username)
+    notes = str(payload.get("notes") or "").strip()
+    if len(notes) > 200:
+        raise HTTPException(400, "La nota puo' avere al massimo 200 caratteri.")
+    with db_cursor(commit=True) as cur:
+        cur.execute("UPDATE users SET notes = ? WHERE username = ?", (notes or None, username))
+    log_action(admin, "set-notes", username)
+    return {"ok": True}
+
+
 @app.post("/api/users/{username}/clone")
 def api_clone_user(username: str, payload: dict = Body(...), admin: str = Depends(require_admin_api)):
     """Crea un nuovo utente con username/password/scadenza indicati e gli
@@ -394,11 +461,17 @@ def _assert_user_exists(username: str):
 # API - Albero cartelle (scansione dinamica) e permessi ACL
 # --------------------------------------------------------------------------
 @app.get("/api/tree")
-def api_tree(path: str = "", admin: str = Depends(require_admin_api)):
+def api_tree(path: str = "", user: str = "", admin: str = Depends(require_admin_api)):
+    """Con 'user' ogni cartella riporta anche il permesso assegnato a
+    quell'utente, cosi' l'albero mostra subito dove puo' entrare."""
     try:
         children = acl_manager.list_children(path)
     except acl_manager.AclError as exc:
         raise HTTPException(400, str(exc))
+    if user:
+        _assert_user_exists(user)
+        for child in children:
+            child["perm"] = acl_manager.get_effective_permission(user, child["path"])
     return {"path": path, "children": children}
 
 
@@ -469,6 +542,54 @@ def api_set_permission(username: str, payload: dict = Body(...), admin: str = De
 
 
 # --------------------------------------------------------------------------
+# API - Stato reale: accessi letti dal disco e connessioni SMB
+# --------------------------------------------------------------------------
+@app.get("/api/folders/matrix")
+def api_folder_matrix(admin: str = Depends(require_admin_api)):
+    try:
+        return insights.folder_matrix()
+    except acl_manager.AclError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/folders/access")
+def api_folder_access(path: str = "", admin: str = Depends(require_admin_api)):
+    try:
+        return insights.folder_access(path)
+    except acl_manager.AclError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/system/acl-check")
+def api_acl_check(admin: str = Depends(require_admin_api)):
+    return insights.check_assignments()
+
+
+@app.get("/api/sessions")
+def api_sessions(admin: str = Depends(require_admin_api)):
+    return insights.list_sessions()
+
+
+@app.post("/api/sessions/{username}/disconnect")
+def api_disconnect(username: str, admin: str = Depends(require_admin_api)):
+    _assert_user_exists(username)
+    samba_manager.disconnect_user_sessions(username)
+    log_action(admin, "disconnect-user", username)
+    return {"ok": True}
+
+
+@app.get("/api/system/default-password")
+def api_default_password(admin: str = Depends(require_admin_api)):
+    """True se l'amministratore collegato usa ancora la password iniziale,
+    che e' pubblica nella documentazione del progetto."""
+    with db_cursor() as cur:
+        cur.execute("SELECT password_hash FROM admins WHERE username = ?", (admin,))
+        row = cur.fetchone()
+    candidates = {DEFAULT_ADMIN_PASSWORD, "ChangeMe123!"}
+    return {"in_use": bool(row) and any(verify_password(p, row["password_hash"]) for p in candidates)}
+
+
+# --------------------------------------------------------------------------
 # API - Configurazione Samba (fix force user / valid users)
 # --------------------------------------------------------------------------
 @app.get("/api/system/smbconf-status")
@@ -492,13 +613,43 @@ def api_patch_smbconf(admin: str = Depends(require_admin_api)):
 # --------------------------------------------------------------------------
 # API - Audit log
 # --------------------------------------------------------------------------
-@app.get("/api/audit")
-def api_audit(limit: int = 20, admin: str = Depends(require_admin_api)):
-    limit = max(1, min(limit, 200))
+def _audit_rows(limit: int, q: str) -> list:
+    # LIKE con ESCAPE: '%' e '_' digitati nella ricerca valgono come testo.
+    escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    like = f"%{escaped}%"
     with db_cursor() as cur:
         cur.execute(
-            "SELECT timestamp, admin_username, action, target, details FROM audit_log ORDER BY id DESC LIMIT ?",
-            (limit,),
+            """SELECT timestamp, admin_username, action, target, details FROM audit_log
+               WHERE target LIKE ? ESCAPE '\\' OR details LIKE ? ESCAPE '\\'
+                  OR action LIKE ? ESCAPE '\\' OR admin_username LIKE ? ESCAPE '\\'
+               ORDER BY id DESC LIMIT ?""",
+            (like, like, like, like, limit),
         )
-        rows = [dict(r) for r in cur.fetchall()]
-    return {"entries": rows}
+        return [dict(r) for r in cur.fetchall()]
+
+
+@app.get("/api/audit")
+def api_audit(limit: int = 20, q: str = "", admin: str = Depends(require_admin_api)):
+    return {"entries": _audit_rows(max(1, min(limit, 1000)), q)}
+
+
+def _csv_cell(value) -> str:
+    """Un nome di cartella che inizia con '=' o '+' verrebbe eseguito come
+    formula dal foglio di calcolo: l'apostrofo lo rende testo."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@app.get("/api/audit.csv")
+def api_audit_csv(q: str = "", admin: str = Depends(require_admin_api)):
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=";")
+    writer.writerow(["data", "amministratore", "azione", "utente", "dettagli"])
+    for row in _audit_rows(100000, q):
+        writer.writerow([_csv_cell(v) for v in row.values()])
+    # BOM: senza, Excel legge male le lettere accentate.
+    return Response(
+        "\ufeff" + out.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="registro-samba.csv"'},
+    )

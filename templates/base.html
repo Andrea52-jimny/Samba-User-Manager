@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}{% endblock %} · Samba</title>
+  <script>
+    // Prima del CSS, altrimenti la pagina lampeggia nel tema sbagliato.
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem('hl-theme'); } catch (e) {}
+      if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2314181a'/%3E%3Cpath d='M5 8h5l1.5 2H19v7H5z' fill='%23f1f3f2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/css/custom.css?v=2">
+</head>
+<body>
+{% include "icons.html" %}
+<div id="toasts" role="status" aria-live="polite"></div>
+{% block body %}
+<div id="app">
+  <aside class="side">
+    <a class="brand" href="/dashboard">
+      <span class="brand-name">Samba</span>
+      <span class="brand-sub">Utenti e permessi<br>condivisione {{ share }}</span>
+    </a>
+    <nav class="nav" aria-label="Sezioni">
+      {% for id, url, icon, label in [
+        ("users", "/dashboard", "users", "Utenti"),
+        ("folders", "/folders", "folder", "Cartelle"),
+        ("sessions", "/sessions", "link", "Collegati"),
+        ("activity", "/activity", "log", "Registro"),
+        ("system", "/system", "system", "Sistema"),
+      ] %}
+      <a class="nav-btn{% if page == id %} active{% endif %}" href="{{ url }}"{% if page == id %} aria-current="page"{% endif %}><svg class="i"><use href="#i-{{ icon }}"/></svg><span>{{ label }}</span></a>
+      {% endfor %}
+    </nav>
+    <div class="side-foot">
+      <span class="who">{{ admin }}</span>
+      <button type="button" class="icon-btn" id="theme-btn" aria-label="Cambia tema chiaro o scuro" title="Tema chiaro / scuro"><svg class="i"><use href="#i-theme"/></svg></button>
+      <button type="button" class="icon-btn" id="logout-btn" aria-label="Esci" title="Esci"><svg class="i"><use href="#i-exit"/></svg></button>
+    </div>
+  </aside>
+  <main class="main">{% block main %}{% endblock %}</main>
+</div>
+{% endblock %}
+<script src="/static/js/common.js?v=2"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

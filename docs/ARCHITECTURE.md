@@ -110,21 +110,22 @@ protect it accordingly.
 
 ## The filesystem is the source of truth
 
-There is no table of folders in the database. The tree shown in the UI is
-produced by `os.scandir` one level at a time (lazy loading), and the state of
-each checkbox comes from parsing `getfacl` output at request time.
+There is no table of folders in the database: the tree is produced by
+`os.scandir` one level at a time, so a folder created over SMB or SSH shows up
+immediately.
 
-That has two consequences worth knowing:
+The database does record the permissions you *assigned*. The per-user
+permissions page reads them, so it can tell "inherited from the parent" from
+"set deliberately on this folder", and so suspended users can get their access
+back on resume.
 
-- A folder created over SMB, over SSH, or by any other means shows up in the
-  UI immediately — nothing to re-scan or re-index.
-- An ACL changed outside the app is reflected on the next page load. The app
-  will not "correct" it back to a stored value, because no such value exists.
-
-The database records *explicit* permission grants alongside the audit log, so
-the UI can distinguish "inherited from the parent" from "set deliberately on
-this folder", and so `revoke-all` and `reset-inherit` know what to undo. But
-the authority is always the filesystem.
+What actually grants access is the ACL on disk, and the two can diverge: an
+ACL changed over SSH, another container writing with a different idmap, or a
+recursive grant on a parent covering a child's own setting. `app/insights.py`
+reads `getfacl`, evaluates it in the same order as the kernel (owner, named
+user, groups, other, limited by the mask) and reports the differences in the
+Folders and System pages. It never writes anything: to realign a folder, apply
+the permission again.
 
 ## Why POSIX ACLs need help on ZFS
 
@@ -156,7 +157,7 @@ distribution; there is nothing to do.
         ├─ subprocess.run(["setfacl", "-R", "-m", "u:anna:rwx", path])
         ├─ subprocess.run(["setfacl", "-R", "-d", "-m", "u:anna:rwx", path])
         ├─ record the grant + audit entry in SQLite
-        └─ respond; the UI re-reads getfacl for that node
+        └─ respond; the UI re-reads the tree and compares getfacl
 ```
 
 Every argument reaching `subprocess` is a list element, never a shell string.

@@ -22,6 +22,10 @@ assegna scadenze — dal browser, senza toccare a mano `smbpasswd` o `setfacl`.
 
 </div>
 
+![Elenco utenti](docs/screenshots/users.png)
+
+![Chi può entrare in ogni cartella](docs/screenshots/folders.png)
+
 > La documentazione estesa in `docs/` è in inglese, per raggiungere la
 > community internazionale. Questa pagina copre tutto il necessario per
 > installare e usare il progetto.
@@ -38,11 +42,10 @@ l'altra», ti ritrovi a modificare `smb.conf` a mano e a lanciare `setfacl` via
 SSH.
 
 SMB User Manager è una piccola applicazione FastAPI che lo fa al posto tuo.
-Gestisce **utenti Linux reali** e **ACL POSIX reali** su disco: non esiste un
-database parallelo dei permessi che possa andare fuori sincrono. L'albero
-delle cartelle che vedi nel browser è letto dal vivo dal filesystem con
-`os.scandir`, e le checkbox riflettono ciò che `getfacl` dice in questo
-momento.
+Gestisce **utenti Linux reali** e **ACL POSIX reali** su disco. L'albero delle
+cartelle che vedi nel browser è letto dal vivo dal filesystem con `os.scandir`,
+e l'app confronta i permessi che hai assegnato con quelli che `getfacl` trova
+davvero sul disco.
 
 È pensato per un homelab su LAN fidata. Leggi [SECURITY.md](SECURITY.md) prima
 di decidere dove metterlo.
@@ -52,10 +55,16 @@ di decidere dove metterlo.
 - **Utenti** — creazione, eliminazione, sospensione e riattivazione di utenti
   Samba; reset password; clonazione dei permessi di un utente esistente su uno
   nuovo.
+- **Chi entra dove** — una tabella utenti × cartelle e il dettaglio di ogni
+  cartella, calcolati dalle ACL sul disco con `getfacl`. Segnala le voci
+  cambiate fuori dall'app, gli UID orfani, quelli non mappabili (la trappola
+  dell'idmap LXC) e le cartelle superiori che un utente non può attraversare.
+- **Connessioni attive** — vedi chi è collegato via SMB in questo momento e
+  puoi scollegarlo.
 - **Scadenze** — assegna a un account una data e un'ora dopo la quale viene
   sospeso automaticamente da un worker in background.
 - **Permessi per cartella** — albero dell'intera condivisione a caricamento
-  lazy, con checkbox lettura / scrittura / eliminazione su ogni cartella.
+  lazy, con il livello di accesso attuale mostrato su ogni cartella.
 - **Override espliciti** — applica un permesso solo a una cartella oppure in
   modo ricorsivo; una sottocartella può sovrascrivere ciò che eredita dal
   genitore.
@@ -67,7 +76,7 @@ di decidere dove metterlo.
   propone di correggerla in sicurezza (backup, riscrittura, validazione con
   `testparm`, rollback in caso di errore).
 - **Log di audit** — ogni azione amministrativa è registrata con autore e
-  timestamp.
+  timestamp, con ricerca ed esportazione CSV.
 - **Un solo container** — Samba e la web UI in un'unica immagine. Nessun
   database esterno, nessun broker, nessun reverse proxy obbligatorio.
 
@@ -84,9 +93,9 @@ Browser ──HTTP──▶ App FastAPI ──subprocess──▶ useradd / smbp
 ```
 
 Il database SQLite contiene account amministratore, sessioni, scadenze e log
-di audit. **Non è la fonte di verità per i permessi** — lo è il filesystem. Se
-cambi un'ACL con `setfacl` via SSH, la web UI mostra la tua modifica al
-caricamento successivo della pagina.
+di audit, più i permessi che hai assegnato. **A concedere davvero l'accesso è
+il filesystem.** Se cambi un'ACL con `setfacl` via SSH, le pagine Cartelle e
+Sistema mostrano la differenza.
 
 I comandi di sistema sono sempre eseguiti con una lista di argomenti tramite
 `subprocess`, mai con `shell=True`: un username digitato nel form web non può
@@ -215,14 +224,14 @@ Il riferimento completo è in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Come funzionano i permessi
 
-Tre checkbox per cartella, mappate su bit ACL POSIX:
+Quattro livelli di accesso per cartella, mappati su bit ACL POSIX:
 
-| Checkbox | Bit ACL sulla directory |
+| Livello | ACL sulla directory |
 |---|---|
-| Lettura | `r` |
-| Modifica | `w` |
-| Eliminazione | `w` |
-| *(attraversamento)* | `x`, aggiunto automaticamente se c'è almeno un permesso |
+| Nessun accesso | nessuna voce per l'utente, registrato come blocco esplicito |
+| Sola lettura | `r-x` |
+| Lettura e modifica (crea, cambia, elimina) | `rwx` |
+| Solo caricamento (aggiunge file senza vedere l'elenco) | `-wx` |
 
 Concedere un permesso esegue entrambi questi comandi:
 
@@ -238,12 +247,11 @@ scrive l'ACL su una sola cartella; **Applica (ricorsivo)** la propaga a
 cascata.
 
 > [!NOTE]
-> **Perché Modifica ed Eliminazione condividono lo stesso bit.** Sui
+> **Perché chi modifica può anche eliminare.** Sui
 > filesystem POSIX, cancellare un file dipende dal permesso di scrittura sulla
 > *cartella che lo contiene*, non da un bit di delete sul singolo file come
-> nelle ACL NTFS di Windows. Le due checkbox restano distinte nell'interfaccia
-> e nel database — utile per l'audit e per future estensioni — ma a livello di
-> filesystem si risolvono entrambe in `w`. Se vuoi che un utente modifichi i
+> nelle ACL NTFS di Windows. Entrambe le azioni si
+> risolvono in `w`, quindi l'interfaccia le offre come un unico livello. Se vuoi che un utente modifichi i
 > file senza poterli cancellare, le sole ACL POSIX non possono esprimerlo:
 > servirebbe il livello VFS di Samba.
 

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Cartelle{% endblock %}
+{% block main %}
+<header class="verdict">
+  <h1>Chi entra dove</h1>
+  <p class="lead">Letto adesso dal disco, non da quello che l'app ricorda.</p>
+</header>
+<section class="panel flush" aria-label="Accessi alle cartelle principali">
+  <div class="scroll-x" id="matrix" tabindex="0"><p class="empty">Lettura dei permessi…</p></div>
+</section>
+<p class="legend"><span><i class="lv" data-level="write"></i> Lettura e modifica</span><span><i class="lv" data-level="read"></i> Sola lettura</span><span><i class="lv" data-level="drop"></i> Solo caricamento</span><span><i class="lv" data-level="none"></i> Nessun accesso</span></p>
+
+<h2 class="section">Una cartella nel dettaglio</h2>
+<div class="split">
+  <section class="panel" aria-label="Cartelle"><div id="tree-root" class="tree"></div></section>
+  <section class="panel" id="detail" aria-live="polite"><p class="empty">Scegli una cartella per vedere chi può entrarci.</p></section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/folders.js?v=2"></script>{% endblock %}

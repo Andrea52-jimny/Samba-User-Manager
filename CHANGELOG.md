@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Folders page: who can access each folder, read from the ACLs on disk.
+- Comparison between assigned permissions and the disk (System page).
+- Live SMB connections, with a disconnect button.
+- Search, filters and notes in the user list; quick expiry extensions; a
+  ready-to-send card with connection details after creating a user.
+- Activity page with search and CSV export.
+- Warning when the bootstrap administrator password is still in use, and a
+  limit on failed logins (8 in 5 minutes per address).
+- Unit tests for ACL and `smbstatus` parsing.
+
+### Changed
+- New interface, with light and dark themes and a phone layout.
+- No external assets: Tailwind's CDN build is gone and the font is bundled, so
+  the UI works without internet access.
+
+### Fixed
+- Generated passwords use the browser's cryptographic random generator.
+- Folder names containing quotes can no longer inject HTML into the page.
+- Resuming an expired account asks for a new expiry date instead of being
+  suspended again within a minute.
+
 ## [1.0.0] - 2026-11-12
 
 First public release. The application itself is unchanged; this release makes

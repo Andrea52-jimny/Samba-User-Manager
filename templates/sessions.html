@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Collegati{% endblock %}
+{% block main %}
+<header class="verdict"><h1 id="verdict">Collegati adesso</h1><p class="lead">Si aggiorna da solo ogni 10 secondi.</p></header>
+<section class="panel" id="sessions" aria-label="Connessioni attive"><p class="empty">Lettura delle connessioni…</p></section>
+<p class="hint">Scollegare chiude la connessione, ma il computer può ricollegarsi subito. Per bloccare una persona, sospendi il suo utente.</p>
+{% endblock %}
+{% block scripts %}<script src="/static/js/sessions.js?v=2"></script>{% endblock %}
